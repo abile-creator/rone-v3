@@ -1,0 +1,1834 @@
+=== FILE: settings.gradle ===
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "Rone"
+include ':app'
+=== FILE: build.gradle ===
+plugins {
+    id 'com.android.application' version '8.5.0' apply false
+}
+=== FILE: gradle.properties ===
+org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+=== FILE: app/build.gradle ===
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.abile.rone'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.abile.rone'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    lint {
+        abortOnError false
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+=== FILE: app/src/main/AndroidManifest.xml ===
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.SET_ALARM" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
+    <application
+        android:label="@string/app_name"
+        android:icon="@android:drawable/sym_def_app_icon"
+        android:allowBackup="false"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".RoneService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <service
+            android:name=".NotifListener"
+            android:exported="true"
+            android:label="Roné (messages)"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".RoneAccess"
+            android:exported="true"
+            android:label="Roné (contrôle de l'écran)"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <receiver android:name=".CallReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.PHONE_STATE" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>
+=== FILE: app/src/main/res/values/strings.xml ===
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Roné</string>
+    <string name="acc_desc">Permet à Roné de lire l’écran, cliquer, défiler et écrire sur ordre vocal.</string>
+</resources>
+=== FILE: app/src/main/res/xml/accessibility_service_config.xml ===
+<?xml version="1.0" encoding="utf-8"?>
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagIncludeNotImportantViews"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/acc_desc"
+    android:notificationTimeout="100" />
+=== FILE: app/src/main/java/com/abile/rone/Rone.java ===
+package com.abile.rone;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Date;
+import java.util.Locale;
+
+public class Rone {
+    static final ArrayList<String> LOG = new ArrayList<>();
+    static final String SEP = "\u0001";
+    static final String DEFAULT_AUTO = "Bonjour, ABILE HOLDING a bien reçu votre message. Nous vous répondons très vite.";
+
+    static synchronized void log(String s) {
+        String t = new SimpleDateFormat("HH:mm:ss", Locale.FRANCE).format(new Date());
+        LOG.add(0, t + "  " + s);
+        while (LOG.size() > 40) LOG.remove(LOG.size() - 1);
+    }
+
+    static synchronized String logText() {
+        StringBuilder b = new StringBuilder();
+        for (String s : LOG) b.append(s).append("\n");
+        return b.toString();
+    }
+
+    static SharedPreferences p(Context c) {
+        return c.getSharedPreferences("rone", Context.MODE_PRIVATE);
+    }
+
+    static boolean flag(Context c, String k) {
+        return p(c).getBoolean(k, false);
+    }
+
+    static void setFlag(Context c, String k, boolean v) {
+        p(c).edit().putBoolean(k, v).apply();
+    }
+
+    static ArrayList<String> list(Context c, String k) {
+        ArrayList<String> r = new ArrayList<>();
+        String s = p(c).getString(k, "");
+        if (s.length() > 0) r.addAll(Arrays.asList(s.split(SEP)));
+        return r;
+    }
+
+    static void push(Context c, String k, String v) {
+        String s = p(c).getString(k, "");
+        p(c).edit().putString(k, s.length() == 0 ? v : s + SEP + v).apply();
+    }
+
+    static void clear(Context c, String k) {
+        p(c).edit().remove(k).apply();
+    }
+}
+=== FILE: app/src/main/java/com/abile/rone/MainActivity.java ===
+package com.abile.rone;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.View;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.util.ArrayList;
+
+public class MainActivity extends Activity {
+
+    static final String[] PERMS = {
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.POST_NOTIFICATIONS,
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.SEND_SMS,
+            Manifest.permission.READ_SMS,
+            Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.ANSWER_PHONE_CALLS
+    };
+
+    final Handler h = new Handler(Looper.getMainLooper());
+    final ArrayList<String> queue = new ArrayList<>();
+    TextView status, logView;
+
+    final Runnable refresh = new Runnable() {
+        public void run() {
+            status.setText(RoneService.instance != null ? "● Roné écoute" : "○ Roné est arrêté");
+            logView.setText(Rone.logText());
+            h.postDelayed(this, 1000);
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(Color.parseColor("#101418"));
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(36, 60, 36, 60);
+        sv.addView(root);
+
+        TextView title = new TextView(this);
+        title.setText("Roné");
+        title.setTextSize(34);
+        title.setTextColor(Color.WHITE);
+        root.addView(title);
+
+        status = new TextView(this);
+        status.setTextSize(18);
+        status.setTextColor(Color.parseColor("#7CE3A1"));
+        status.setPadding(0, 8, 0, 24);
+        root.addView(status);
+
+        root.addView(btn("▶ Démarrer Roné", v -> startFlow()));
+        root.addView(btn("■ Arrêter Roné", v -> stopService(new Intent(this, RoneService.class))));
+        root.addView(btn("🎤 Parler maintenant", v -> {
+            if (RoneService.instance != null) RoneService.instance.pushToTalk();
+            else toast("Démarre Roné d'abord.");
+        }));
+
+        TextView set = label("Réglages à faire une seule fois :");
+        root.addView(set);
+        root.addView(btn("1. Autoriser l'affichage par-dessus les applis", v ->
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())))));
+        root.addView(btn("2. Autoriser la lecture des messages (notifications)", v ->
+                startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))));
+        root.addView(btn("3. Activer le contrôle de l'écran", v ->
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
+        root.addView(btn("4. Ne pas restreindre la batterie", v ->
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))));
+
+        root.addView(label("Options :"));
+        root.addView(chk("Écoute sans mot d'activation", "nowake"));
+        root.addView(chk("Reconnaissance hors ligne (pack français requis)", "offline"));
+        root.addView(chk("Annoncer les nouveaux messages", "annonce_msg"));
+        root.addView(chk("Annoncer paiements et commandes reçus", "annonce_pay"));
+        root.addView(chk("Réponse automatique WhatsApp aux clients", "auto_reply"));
+
+        root.addView(label("Message de réponse automatique :"));
+        EditText am = new EditText(this);
+        am.setTextColor(Color.WHITE);
+        am.setText(Rone.p(this).getString("auto_msg", Rone.DEFAULT_AUTO));
+        am.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b2, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b2, int c) {}
+            public void afterTextChanged(Editable e) {
+                Rone.p(MainActivity.this).edit().putString("auto_msg", e.toString()).apply();
+            }
+        });
+        root.addView(am);
+
+        root.addView(label("Journal :"));
+        logView = new TextView(this);
+        logView.setTextColor(Color.parseColor("#B8C4CC"));
+        logView.setTextSize(13);
+        root.addView(logView);
+
+        setContentView(sv);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        h.post(refresh);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        h.removeCallbacks(refresh);
+    }
+
+    Button btn(String text, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    TextView label(String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextColor(Color.WHITE);
+        t.setTextSize(16);
+        t.setPadding(0, 32, 0, 8);
+        return t;
+    }
+
+    CheckBox chk(String text, final String key) {
+        CheckBox cb = new CheckBox(this);
+        cb.setText(text);
+        cb.setTextColor(Color.WHITE);
+        cb.setChecked(Rone.flag(this, key));
+        cb.setOnCheckedChangeListener((v, on) -> Rone.setFlag(MainActivity.this, key, on));
+        return cb;
+    }
+
+    void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_LONG).show();
+    }
+
+    // Les autorisations sont demandées une par une, avant de lancer l'écoute.
+    void startFlow() {
+        queue.clear();
+        for (String p : PERMS) {
+            if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) queue.add(p);
+        }
+        next();
+    }
+
+    void next() {
+        if (queue.isEmpty()) {
+            launch();
+            return;
+        }
+        String p = queue.remove(0);
+        requestPermissions(new String[]{p}, 100);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+        super.onRequestPermissionsResult(code, perms, res);
+        if (perms.length > 0 && res.length > 0
+                && perms[0].equals(Manifest.permission.RECORD_AUDIO)
+                && res[0] != PackageManager.PERMISSION_GRANTED) {
+            toast("Le micro est obligatoire pour que Roné fonctionne.");
+            return;
+        }
+        next();
+    }
+
+    void launch() {
+        try {
+            startForegroundService(new Intent(this, RoneService.class));
+        } catch (Exception e) {
+            Rone.log("Démarrage impossible : " + e);
+            toast("Démarrage impossible : " + e.getMessage());
+        }
+    }
+}
+=== FILE: app/src/main/java/com/abile/rone/RoneService.java ===
+package com.abile.rone;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.graphics.PixelFormat;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.provider.Settings;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import java.util.ArrayList;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+public class RoneService extends Service {
+
+    static RoneService instance;
+    static final Pattern WAKE = Pattern.compile("\\b(?:rone|rony|ronet|ronee|rhone|ronnie|ronay|ronin|rene)\\b");
+
+    final Handler h = new Handler(Looper.getMainLooper());
+    TextToSpeech tts;
+    boolean ttsReady = false;
+    SpeechRecognizer rec;
+    boolean running = false, listening = false, awaiting = false;
+    long awaitUntil = 0, lastSpeak = 0;
+    int pendingSpeech = 0;
+    Commander cmd;
+    View overlay;
+    final ArrayList<String> backlog = new ArrayList<>();
+
+    @Override
+    public IBinder onBind(Intent i) {
+        return null;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        instance = this;
+        cmd = new Commander(this);
+        tts = new TextToSpeech(this, st -> {
+            if (st == TextToSpeech.SUCCESS) {
+                tts.setLanguage(Locale.FRANCE);
+                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    public void onStart(String id) {
+                        h.post(() -> lastSpeak = System.currentTimeMillis());
+                    }
+
+                    public void onDone(String id) {
+                        done();
+                    }
+
+                    public void onError(String id) {
+                        done();
+                    }
+                });
+                ttsReady = true;
+                ArrayList<String> copy = new ArrayList<>(backlog);
+                backlog.clear();
+                for (String s : copy) speakNow(s);
+            } else {
+                Rone.log("Voix de synthèse indisponible");
+            }
+        });
+    }
+
+    void done() {
+        h.post(() -> {
+            if (pendingSpeech > 0) pendingSpeech--;
+            if (pendingSpeech == 0) h.postDelayed(this::startListening, 400);
+        });
+    }
+
+    Notification buildNotif() {
+        NotificationChannel ch = new NotificationChannel("rone", "Roné", NotificationManager.IMPORTANCE_LOW);
+        ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).createNotificationChannel(ch);
+        PendingIntent pi = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this, "rone")
+                .setContentTitle("Roné écoute")
+                .setContentText("Dis « Roné » puis ta commande")
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentIntent(pi)
+                .setOngoing(true)
+                .build();
+    }
+
+    @Override
+    public int onStartCommand(Intent i, int flags, int id) {
+        try {
+            Notification n = buildNotif();
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+            } else {
+                startForeground(1, n);
+            }
+        } catch (Exception e) {
+            Rone.log("Service : " + e);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (!running) {
+            running = true;
+            addOverlay();
+            speak("Roné est prêt.");
+            h.postDelayed(this::startListening, 1200);
+        }
+        return START_STICKY;
+    }
+
+    // Petite fenêtre invisible : permet d'ouvrir des applis quand Roné tourne en arrière-plan.
+    void addOverlay() {
+        try {
+            if (overlay != null || !Settings.canDrawOverlays(this)) return;
+            WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+            overlay = new View(this);
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    1, 1,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                    PixelFormat.TRANSLUCENT);
+            lp.gravity = Gravity.TOP | Gravity.START;
+            wm.addView(overlay, lp);
+        } catch (Exception e) {
+            Rone.log("Overlay : " + e);
+        }
+    }
+
+    void pushToTalk() {
+        awaiting = true;
+        awaitUntil = System.currentTimeMillis() + 10000;
+        h.post(() -> {
+            try {
+                if (rec != null) rec.cancel();
+            } catch (Exception e) {
+            }
+            listening = false;
+            startListening();
+        });
+    }
+
+    void speak(final String s) {
+        h.post(() -> speakNow(s));
+    }
+
+    void speakNow(String s) {
+        Rone.log("Roné : " + s);
+        if (!ttsReady) {
+            backlog.add(s);
+            return;
+        }
+        try {
+            if (rec != null) rec.cancel();
+        } catch (Exception e) {
+        }
+        listening = false;
+        pendingSpeech++;
+        lastSpeak = System.currentTimeMillis();
+        tts.speak(s, TextToSpeech.QUEUE_ADD, null, "u" + System.nanoTime());
+    }
+
+    void startListening() {
+        if (!running || listening) return;
+        if (pendingSpeech > 0 && System.currentTimeMillis() - lastSpeak < 20000) {
+            h.postDelayed(this::startListening, 500);
+            return;
+        }
+        pendingSpeech = 0;
+        try {
+            if (rec == null) {
+                if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                    Rone.log("Reconnaissance vocale indisponible sur ce téléphone");
+                    return;
+                }
+                rec = SpeechRecognizer.createSpeechRecognizer(this);
+                rec.setRecognitionListener(listener);
+            }
+            Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fr-FR");
+            i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
+            i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, Rone.flag(this, "offline"));
+            i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+            listening = true;
+            rec.startListening(i);
+        } catch (Exception e) {
+            listening = false;
+            Rone.log("Écoute : " + e);
+            h.postDelayed(this::startListening, 3000);
+        }
+    }
+
+    final RecognitionListener listener = new RecognitionListener() {
+        public void onReadyForSpeech(Bundle p) {}
+        public void onBeginningOfSpeech() {}
+        public void onRmsChanged(float v) {}
+        public void onBufferReceived(byte[] b) {}
+        public void onEndOfSpeech() {}
+        public void onPartialResults(Bundle b) {}
+        public void onEvent(int t, Bundle b) {}
+
+        public void onError(int e) {
+            listening = false;
+            if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || e == SpeechRecognizer.ERROR_CLIENT) {
+                try {
+                    if (rec != null) rec.destroy();
+                } catch (Exception x) {
+                }
+                rec = null;
+            }
+            if (e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                Rone.log("Micro non autorisé");
+                return;
+            }
+            long d = (e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) ? 250 : 1500;
+            h.postDelayed(RoneService.this::startListening, d);
+        }
+
+        public void onResults(Bundle b) {
+            listening = false;
+            ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+            if (r != null && !r.isEmpty()) handleSpeech(r.get(0));
+            h.postDelayed(RoneService.this::startListening, 250);
+        }
+    };
+
+    void handleSpeech(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return;
+        Rone.log("Entendu : " + raw);
+        String low = Commander.norm(raw);
+        String c = null;
+        if (awaiting) {
+            awaiting = false;
+            if (System.currentTimeMillis() <= awaitUntil) c = raw;
+        }
+        if (c == null) {
+            Matcher m = WAKE.matcher(low);
+            if (m.find()) {
+                int e = m.end();
+                c = (raw.length() == low.length()) ? raw.substring(e) : low.substring(e);
+                c = c.replaceAll("^[\\s,.:;!?]+", "").trim();
+                if (c.isEmpty()) {
+                    awaiting = true;
+                    awaitUntil = System.currentTimeMillis() + 8000;
+                    speak("Oui ?");
+                    return;
+                }
+            } else if (Rone.flag(this, "nowake")) {
+                c = raw;
+            }
+        }
+        if (c != null && !c.trim().isEmpty()) cmd.run(c);
+    }
+
+    @Override
+    public void onDestroy() {
+        running = false;
+        instance = null;
+        try {
+            if (rec != null) rec.destroy();
+        } catch (Exception e) {
+        }
+        try {
+            if (tts != null) tts.shutdown();
+        } catch (Exception e) {
+        }
+        try {
+            if (overlay != null) {
+                ((WindowManager) getSystemService(WINDOW_SERVICE)).removeView(overlay);
+                overlay = null;
+            }
+        } catch (Exception e) {
+        }
+        Rone.log("Roné arrêté");
+        super.onDestroy();
+    }
+}
+=== FILE: app/src/main/java/com/abile/rone/NotifListener.java ===
+package com.abile.rone;
+
+import android.app.Notification;
+import android.app.RemoteInput;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Bundle;
+import android.service.notification.NotificationListenerService;
+import android.service.notification.StatusBarNotification;
+import java.util.ArrayList;
+import java.util.HashMap;
+
+public class NotifListener extends NotificationListenerService {
+
+    static class Msg {
+        String who, text, pkg;
+        Notification.Action reply;
+        long time;
+    }
+
+    static final ArrayList<Msg> RECENT = new ArrayList<>();
+    static final HashMap<String, Long> AUTO = new HashMap<>();
+    static String lastKey = "";
+
+    static synchronized Msg lastReplyable() {
+        for (Msg m : RECENT) if (m.reply != null) return m;
+        return null;
+    }
+
+    static synchronized ArrayList<Msg> latest(int n) {
+        ArrayList<Msg> r = new ArrayList<>();
+        for (Msg m : RECENT) {
+            if (r.size() >= n) break;
+            r.add(m);
+        }
+        return r;
+    }
+
+    static void sendReply(Context c, Notification.Action a, String text) throws Exception {
+        Bundle bd = new Bundle();
+        RemoteInput[] ris = a.getRemoteInputs();
+        for (RemoteInput ri : ris) bd.putCharSequence(ri.getResultKey(), text);
+        Intent it = new Intent();
+        RemoteInput.addResultsToIntent(ris, it, bd);
+        a.actionIntent.send(c, 0, it);
+    }
+
+    static String cut(String s) {
+        return s.length() > 200 ? s.substring(0, 200) : s;
+    }
+
+    @Override
+    public void onNotificationPosted(StatusBarNotification sbn) {
+        try {
+            if (sbn.getPackageName().equals(getPackageName())) return;
+            Notification n = sbn.getNotification();
+            if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
+            Bundle e = n.extras;
+            CharSequence ti = e.getCharSequence(Notification.EXTRA_TITLE);
+            CharSequence tx = e.getCharSequence(Notification.EXTRA_TEXT);
+            if (tx == null) return;
+            String who = ti == null ? "quelqu'un" : ti.toString();
+            String text = tx.toString();
+            String pkg = sbn.getPackageName();
+
+            Notification.Action reply = null;
+            if (n.actions != null) {
+                for (Notification.Action a : n.actions) {
+                    if (a.getRemoteInputs() != null && a.getRemoteInputs().length > 0) {
+                        reply = a;
+                        break;
+                    }
+                }
+            }
+            boolean isMsg = reply != null || Notification.CATEGORY_MESSAGE.equals(n.category);
+            String key = pkg + who + text;
+            if (key.equals(lastKey)) return;
+            lastKey = key;
+
+            if (isMsg) {
+                Msg m = new Msg();
+                m.who = who;
+                m.text = text;
+                m.pkg = pkg;
+                m.reply = reply;
+                m.time = System.currentTimeMillis();
+                synchronized (NotifListener.class) {
+                    RECENT.add(0, m);
+                    while (RECENT.size() > 15) RECENT.remove(RECENT.size() - 1);
+                }
+            }
+
+            RoneService sv = RoneService.instance;
+            if (sv != null) {
+                String nt = Commander.norm(who + " " + text);
+                boolean pay = nt.matches(".*(recu|paiement|commande|depot|transfert|vente).*");
+                if (Rone.flag(this, "annonce_pay") && pay) {
+                    sv.speak("Notification de " + who + ". " + cut(text));
+                } else if (Rone.flag(this, "annonce_msg") && isMsg) {
+                    sv.speak("Message de " + who + " : " + cut(text));
+                }
+            }
+
+            if (isMsg && reply != null && Rone.flag(this, "auto_reply")
+                    && pkg.contains("whatsapp") && !e.getBoolean("android.isGroupConversation")) {
+                long now = System.currentTimeMillis();
+                Long last = AUTO.get(who);
+                if (last == null || now - last > 3600000L) {
+                    AUTO.put(who, now);
+                    sendReply(this, reply, Rone.p(this).getString("auto_msg", Rone.DEFAULT_AUTO));
+                    Rone.log("Réponse automatique envoyée à " + who);
+                }
+            }
+        } catch (Exception ex) {
+            Rone.log("Notification : " + ex);
+        }
+    }
+}
+=== FILE: app/src/main/java/com/abile/rone/CallReceiver.java ===
+package com.abile.rone;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.telephony.TelephonyManager;
+
+public class CallReceiver extends BroadcastReceiver {
+    static long lastAnnounce = 0;
+
+    @Override
+    public void onReceive(Context c, Intent i) {
+        try {
+            if (!TelephonyManager.ACTION_PHONE_STATE_CHANGED.equals(i.getAction())) return;
+            String st = i.getStringExtra(TelephonyManager.EXTRA_STATE);
+            if (!TelephonyManager.EXTRA_STATE_RINGING.equals(st)) return;
+            String num = i.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER);
+            if (num == null || num.isEmpty()) return;
+            long now = System.currentTimeMillis();
+            if (now - lastAnnounce < 4000) return;
+            lastAnnounce = now;
+            RoneService sv = RoneService.instance;
+            if (sv == null) return;
+            String name = Commander.nameOf(c, num);
+            if (name != null) sv.speak("Appel de " + name + ".");
+            else sv.speak("Appel d'un numéro inconnu. Attention aux arnaques.");
+        } catch (Exception e) {
+            Rone.log("Appel : " + e);
+        }
+    }
+}
+=== FILE: app/src/main/java/com/abile/rone/RoneAccess.java ===
+package com.abile.rone;
+
+import android.accessibilityservice.AccessibilityService;
+import android.content.Intent;
+import android.os.Bundle;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+public class RoneAccess extends AccessibilityService {
+
+    static RoneAccess instance;
+
+    @Override
+    protected void onServiceConnected() {
+        instance = this;
+        Rone.log("Contrôle de l'écran actif");
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent e) {
+    }
+
+    @Override
+    public void onInterrupt() {
+    }
+
+    @Override
+    public boolean onUnbind(Intent i) {
+        instance = null;
+        return super.onUnbind(i);
+    }
+
+    AccessibilityNodeInfo find(AccessibilityNodeInfo n, String name) {
+        if (n == null) return null;
+        CharSequence a = n.getText();
+        CharSequence b = n.getContentDescription();
+        String s = Commander.norm((a == null ? "" : a.toString()) + " " + (b == null ? "" : b.toString()));
+        if (s.trim().length() > 0 && s.contains(name)) return n;
+        for (int i = 0; i < n.getChildCount(); i++) {
+            AccessibilityNodeInfo r = find(n.getChild(i), name);
+            if (r != null) return r;
+        }
+        return null;
+    }
+
+    boolean click(String name) {
+        AccessibilityNodeInfo n = find(getRootInActiveWindow(), Commander.norm(name));
+        while (n != null && !n.isClickable()) n = n.getParent();
+        return n != null && n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+    }
+
+    AccessibilityNodeInfo scrollable(AccessibilityNodeInfo n) {
+        if (n == null) return null;
+        if (n.isScrollable()) return n;
+        for (int i = 0; i < n.getChildCount(); i++) {
+            AccessibilityNodeInfo r = scrollable(n.getChild(i));
+            if (r != null) return r;
+        }
+        return null;
+    }
+
+    boolean scroll(boolean down) {
+        AccessibilityNodeInfo n = scrollable(getRootInActiveWindow());
+        return n != null && n.performAction(down
+                ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+    }
+
+    boolean type(String txt) {
+        AccessibilityNodeInfo r = getRootInActiveWindow();
+        AccessibilityNodeInfo f = r == null ? null : r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (f == null) return false;
+        Bundle b = new Bundle();
+        b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, txt);
+        return f.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+    }
+
+    void collect(AccessibilityNodeInfo n, StringBuilder b) {
+        if (n == null || b.length() > 600) return;
+        CharSequence t = n.getText();
+        CharSequence d = n.getContentDescription();
+        if (t != null && t.length() > 0) b.append(t).append(". ");
+        else if (d != null && d.length() > 0) b.append(d).append(". ");
+        for (int i = 0; i < n.getChildCount(); i++) collect(n.getChild(i), b);
+    }
+
+    String readScreen() {
+        StringBuilder b = new StringBuilder();
+        collect(getRootInActiveWindow(), b);
+        String s = b.toString().trim();
+        if (s.isEmpty()) return "Je ne vois aucun texte à l'écran.";
+        return s.length() > 600 ? s.substring(0, 600) : s;
+    }
+}
+=== FILE: app/src/main/java/com/abile/rone/Commander.java ===
+package com.abile.rone;
+
+import android.Manifest;
+import android.accessibilityservice.AccessibilityService;
+import android.app.SearchManager;
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.database.Cursor;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.media.AudioManager;
+import android.net.Uri;
+import android.os.BatteryManager;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.AlarmClock;
+import android.provider.CalendarContract;
+import android.provider.ContactsContract;
+import android.provider.MediaStore;
+import android.provider.Settings;
+import android.telecom.TelecomManager;
+import android.telephony.SmsManager;
+import android.view.KeyEvent;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.text.Normalizer;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Cerveau de Roné : chaque fonction est un module séparé.
+ * Si un module échoue, Roné continue de fonctionner.
+ */
+public class Commander {
+
+    interface Mod {
+        boolean go(String t) throws Exception;
+    }
+
+    final RoneService s;
+    final Context c;
+    final Handler h = new Handler(Looper.getMainLooper());
+    final ArrayList<Mod> mods = new ArrayList<>();
+    String raw = "";
+    int off = 0;
+    boolean aligned = true;
+    String ex = "";
+    int px = 0;
+
+    Commander(RoneService s) {
+        this.s = s;
+        this.c = s.getApplicationContext();
+        mods.add(this::veille);
+        mods.add(this::aide);
+        mods.add(this::msgAuto);
+        mods.add(this::reglages);
+        mods.add(this::appeler);
+        mods.add(this::decrocher);
+        mods.add(this::sms);
+        mods.add(this::lireSms);
+        mods.add(this::messages);
+        mods.add(this::alarme);
+        mods.add(this::minuteur);
+        mods.add(this::rappel);
+        mods.add(this::compta);
+        mods.add(this::stock);
+        mods.add(this::memoire);
+        mods.add(this::notes);
+        mods.add(this::infos);
+        mods.add(this::calcul);
+        mods.add(this::meteo);
+        mods.add(this::lampe);
+        mods.add(this::volume);
+        mods.add(this::media);
+        mods.add(this::navigation);
+        mods.add(this::traduction);
+        mods.add(this::agenda);
+        mods.add(this::photo);
+        mods.add(this::ecran);
+        mods.add(this::musique);
+        mods.add(this::ouvrir);
+        mods.add(this::recherche);
+    }
+
+    // ---------- outils ----------
+
+    static String strip(String t) {
+        return Normalizer.normalize(t == null ? "" : t, Normalizer.Form.NFD)
+                .replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT);
+    }
+
+    static String norm(String t) {
+        return strip(t).replace('\'', ' ').replace('’', ' ').replace('-', ' ');
+    }
+
+    boolean has(String t, String... ks) {
+        for (String k : ks) if (t.contains(k)) return true;
+        return false;
+    }
+
+    Matcher mt(String re, String t) {
+        Matcher m = Pattern.compile(re).matcher(t);
+        return m.find() ? m : null;
+    }
+
+    String orig(Matcher m, int g) {
+        if (aligned) {
+            int a = off + m.start(g), b = off + m.end(g);
+            if (a >= 0 && a <= b && b <= raw.length()) return raw.substring(a, b).trim();
+        }
+        return m.group(g).trim();
+    }
+
+    void act(Intent i) {
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        c.startActivity(i);
+    }
+
+    void browse(String url) {
+        act(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+    }
+
+    boolean missing(String perm, String msg) {
+        if (c.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
+            s.speak(msg);
+            return true;
+        }
+        return false;
+    }
+
+    String day() {
+        return new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(new Date());
+    }
+
+    static String nameOf(Context c, String num) {
+        try {
+            Uri u = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(num));
+            Cursor cu = c.getContentResolver().query(u, new String[]{ContactsContract.PhoneLookup.DISPLAY_NAME}, null, null, null);
+            if (cu != null) {
+                try {
+                    if (cu.moveToFirst()) return cu.getString(0);
+                } finally {
+                    cu.close();
+                }
+            }
+        } catch (Exception e) {
+        }
+        return null;
+    }
+
+    String findContact(String name) {
+        if (c.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null;
+        String best = null;
+        Cursor cu = c.getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                new String[]{ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER},
+                null, null, null);
+        if (cu != null) {
+            while (cu.moveToNext()) {
+                String n = norm(cu.getString(0));
+                if (n.equals(name)) {
+                    best = cu.getString(1);
+                    break;
+                }
+                if (best == null && n.contains(name)) best = cu.getString(1);
+            }
+            cu.close();
+        }
+        return best;
+    }
+
+    String http(String u) throws Exception {
+        HttpURLConnection cn = (HttpURLConnection) new URL(u).openConnection();
+        cn.setConnectTimeout(8000);
+        cn.setReadTimeout(8000);
+        BufferedReader br = new BufferedReader(new InputStreamReader(cn.getInputStream(), "UTF-8"));
+        StringBuilder b = new StringBuilder();
+        String l;
+        while ((l = br.readLine()) != null) b.append(l);
+        br.close();
+        return b.toString();
+    }
+
+    void timer(int sec, String msg) {
+        Intent i = new Intent(AlarmClock.ACTION_SET_TIMER)
+                .putExtra(AlarmClock.EXTRA_LENGTH, sec)
+                .putExtra(AlarmClock.EXTRA_MESSAGE, msg)
+                .putExtra(AlarmClock.EXTRA_SKIP_UI, true);
+        act(i);
+    }
+
+    // ---------- exécution ----------
+
+    void run(String text) {
+        String[] parts = text.split("(?i)\\s+(?:puis|et puis|ensuite|apr[eè]s [cç]a)\\s+");
+        for (int i = 0; i < parts.length; i++) {
+            final String p = parts[i].trim();
+            if (p.isEmpty()) continue;
+            h.postDelayed(() -> one(p), i * 4000L);
+        }
+    }
+
+    void one(String p) {
+        String r = p.trim().replaceAll("(?i)\\s*(?:s['’ ]il (?:te|vous) pla[iî]t|stp|svp)[\\s.!?]*$", "");
+        String n = norm(r);
+        aligned = (n.length() == r.length());
+        Matcher lead = Pattern.compile("^(?:peux tu|pourrais tu|est ce que tu peux|tu peux|veux tu)\\s+").matcher(n);
+        off = lead.find() ? lead.end() : 0;
+        raw = r;
+        String t = n.substring(off).replaceAll("[\\s.!?,]+$", "").trim();
+        if (t.isEmpty()) return;
+        Rone.log("Commande : " + t);
+        for (Mod m : mods) {
+            try {
+                if (m.go(t)) return;
+            } catch (SecurityException e) {
+                Rone.log("Autorisation : " + e);
+                s.speak("Une autorisation manque pour cette commande.");
+                return;
+            } catch (Exception e) {
+                Rone.log("Erreur : " + e);
+                s.speak("Désolé, cette commande a échoué.");
+                return;
+            }
+        }
+        s.speak("Je cherche cela sur internet.");
+        try {
+            browse("https://www.google.com/search?q=" + Uri.encode(raw));
+        } catch (Exception e) {
+            Rone.log("Recherche : " + e);
+        }
+    }
+
+    // ---------- modules ----------
+
+    boolean veille(String t) {
+        if (!t.matches("(?:arrete toi|eteins toi|ferme toi|au revoir|dors)")) return false;
+        s.speak("À bientôt.");
+        h.postDelayed(() -> s.stopSelf(), 2000);
+        return true;
+    }
+
+    boolean aide(String t) {
+        if (!has(t, "que sais tu faire", "liste des commandes", "tes fonctions", "a quoi tu sers")) return false;
+        s.speak("Je peux appeler, envoyer des SMS et WhatsApp, lire et répondre aux messages, régler alarmes et minuteurs, "
+                + "prendre des notes, enregistrer ventes et dépenses, gérer le stock, donner la météo, ouvrir des applis, "
+                + "naviguer, jouer de la musique, et contrôler l'écran.");
+        return true;
+    }
+
+    boolean msgAuto(String t) {
+        Matcher m = mt("^(?:change|definis|mets|regle)\\s+(?:le\\s+)?message automatique\\s*(?:en|est|:)?\\s*(.+)$", t);
+        if (m == null) return false;
+        Rone.p(c).edit().putString("auto_msg", orig(m, 1)).apply();
+        s.speak("Message automatique enregistré.");
+        return true;
+    }
+
+    boolean reglages(String t) {
+        String key = null, name = null;
+        if (has(t, "mot d activation", "ecoute permanente", "ecoute en continu")) {
+            key = "nowake";
+            name = "L'écoute sans mot d'activation";
+        } else if (has(t, "hors ligne")) {
+            key = "offline";
+            name = "Le mode hors ligne";
+        } else if (has(t, "annonce") && has(t, "message")) {
+            key = "annonce_msg";
+            name = "L'annonce des messages";
+        } else if (has(t, "annonce") && has(t, "paiement", "commande")) {
+            key = "annonce_pay";
+            name = "L'annonce des paiements et commandes";
+        } else if (has(t, "reponse automatique", "reponds automatiquement")) {
+            key = "auto_reply";
+            name = "La réponse automatique";
+        }
+        if (key == null) return false;
+        boolean off2 = has(t, "desactive", "arrete", "coupe", " plus ", "stop", "annonce pas");
+        Rone.setFlag(c, key, !off2);
+        s.speak(name + (off2 ? " est désactivé." : " est activé."));
+        return true;
+    }
+
+    boolean appeler(String t) {
+        Matcher m = mt("^(?:appelle|appeler|telephone a|telephone|passe un appel a|compose)\\s+(?:le\\s+|a\\s+)?(.+)$", t);
+        if (m == null) return false;
+        if (missing(Manifest.permission.CALL_PHONE, "Autorise les appels dans l'appli Roné.")) return true;
+        String who = orig(m, 1);
+        String num = who.replaceAll("[\\s.]", "");
+        if (!num.matches("\\+?\\d{6,}")) {
+            num = findContact(norm(who));
+            if (num == null) {
+                s.speak("Je ne trouve pas " + who + " dans tes contacts.");
+                return true;
+            }
+        }
+        s.speak("J'appelle " + who + ".");
+        act(new Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(num))));
+        return true;
+    }
+
+    boolean decrocher(String t) {
+        boolean ans = has(t, "decroche", "reponds a l appel", "repond a l appel");
+        boolean end = has(t, "raccroche", "termine l appel");
+        if (!ans && !end) return false;
+        if (missing(Manifest.permission.ANSWER_PHONE_CALLS, "Autorise la gestion des appels dans l'appli Roné.")) return true;
+        TelecomManager tm = (TelecomManager) c.getSystemService(Context.TELECOM_SERVICE);
+        if (ans) tm.acceptRingingCall();
+        else tm.endCall();
+        return true;
+    }
+
+    boolean sms(String t) {
+        Matcher m = mt("^(?:envoie|envoyer|ecris|ecrire)\\s+(?:un\\s+|une\\s+)?(sms|message|texto|whatsapp)\\s+(?:whatsapp\\s+)?a\\s+(.+?)\\s+(?:disant que|disant|qui dit|que|:)\\s+(.+)$", t);
+        if (m == null) return false;
+        String chan = m.group(1);
+        String who = orig(m, 2), body = orig(m, 3);
+        String num = who.replaceAll("[\\s.]", "");
+        if (!num.matches("\\+?\\d{6,}")) {
+            num = findContact(norm(who));
+            if (num == null) {
+                s.speak("Je ne trouve pas " + who + " dans tes contacts.");
+                return true;
+            }
+        }
+        if (chan.equals("whatsapp") || has(t, "whatsapp")) {
+            String d = num.replaceAll("[^0-9]", "");
+            if (d.length() == 10 && d.startsWith("0")) d = "225" + d;
+            browse("https://wa.me/" + d + "?text=" + Uri.encode(body));
+            s.speak("WhatsApp est ouvert, appuie sur envoyer.");
+            return true;
+        }
+        if (missing(Manifest.permission.SEND_SMS, "Autorise l'envoi de SMS dans l'appli Roné.")) return true;
+        SmsManager sm = SmsManager.getDefault();
+        sm.sendMultipartTextMessage(num, null, sm.divideMessage(body), null, null);
+        s.speak("Message envoyé à " + who + ".");
+        return true;
+    }
+
+    boolean lireSms(String t) {
+        if (!(has(t, "sms") && has(t, "lis", "lire", "nouveaux", "derniers"))) return false;
+        if (missing(Manifest.permission.READ_SMS, "Autorise la lecture des SMS dans l'appli Roné.")) return true;
+        Cursor cu = c.getContentResolver().query(Uri.parse("content://sms/inbox"),
+                new String[]{"address", "body"}, null, null, "date DESC");
+        int n = 0;
+        StringBuilder b = new StringBuilder();
+        if (cu != null) {
+            while (cu.moveToNext() && n < 3) {
+                String a = cu.getString(0);
+                String nm = nameOf(c, a);
+                b.append("Message de ").append(nm != null ? nm : a).append(" : ").append(cu.getString(1)).append(". ");
+                n++;
+            }
+            cu.close();
+        }
+        s.speak(n == 0 ? "Aucun SMS." : b.toString());
+        return true;
+    }
+
+    boolean messages(String t) throws Exception {
+        Matcher m = mt("^reponds?\\s+(?:lui\\s+|leur\\s+)?(?:que\\s+)?(.+)$", t);
+        if (m != null) {
+            NotifListener.Msg g = NotifListener.lastReplyable();
+            if (g == null) {
+                s.speak("Je n'ai aucun message auquel répondre.");
+                return true;
+            }
+            NotifListener.sendReply(c, g.reply, orig(m, 1));
+            s.speak("Réponse envoyée à " + g.who + ".");
+            return true;
+        }
+        if ((has(t, "lis", "lire") && has(t, "message", "whatsapp")) || has(t, "nouveaux messages")) {
+            ArrayList<NotifListener.Msg> l = NotifListener.latest(3);
+            if (l.isEmpty()) {
+                s.speak("Aucun nouveau message. Vérifie que l'accès aux notifications est activé.");
+                return true;
+            }
+            StringBuilder b = new StringBuilder();
+            for (NotifListener.Msg g : l) b.append("De ").append(g.who).append(" : ").append(NotifListener.cut(g.text)).append(". ");
+            s.speak(b.toString());
+            return true;
+        }
+        return false;
+    }
+
+    boolean alarme(String t) {
+        Matcher m = mt("^(?:reveille moi|mets? une alarme|mets? un reveil|regle une alarme|programme une alarme|alarme|reveil)\\D*?(\\d{1,2})\\s*(?:heures?|h|:)\\s*(\\d{1,2})?", t);
+        if (m == null) return false;
+        int hh = Integer.parseInt(m.group(1));
+        int mm = m.group(2) == null ? 0 : Integer.parseInt(m.group(2));
+        if (has(t, "du soir", "apres midi") && hh < 12) hh += 12;
+        if (hh > 23 || mm > 59) {
+            s.speak("Je n'ai pas compris l'heure.");
+            return true;
+        }
+        act(new Intent(AlarmClock.ACTION_SET_ALARM)
+                .putExtra(AlarmClock.EXTRA_HOUR, hh)
+                .putExtra(AlarmClock.EXTRA_MINUTES, mm)
+                .putExtra(AlarmClock.EXTRA_MESSAGE, "Roné")
+                .putExtra(AlarmClock.EXTRA_SKIP_UI, true));
+        s.speak("Alarme réglée à " + hh + " heures" + (mm > 0 ? " " + mm : "") + ".");
+        return true;
+    }
+
+    boolean minuteur(String t) {
+        Matcher m = mt("(?:minuteur|chrono|compte a rebours)\\D*?(\\d+)\\s*(heures?|h|minutes?|min|secondes?|sec|s)\\b", t);
+        if (m == null) return false;
+        int v = Integer.parseInt(m.group(1));
+        String u = m.group(2);
+        int sec = v * (u.startsWith("h") ? 3600 : u.startsWith("m") ? 60 : 1);
+        timer(sec, "Roné");
+        s.speak("Minuteur lancé.");
+        return true;
+    }
+
+    boolean rappel(String t) {
+        Matcher m = mt("^rappelle moi dans (\\d+)\\s*(heures?|h|minutes?|min)\\s*(?:de |d |que |pour )?(.*)$", t);
+        if (m != null) {
+            boolean hr = m.group(2).startsWith("h");
+            int sec = Integer.parseInt(m.group(1)) * (hr ? 3600 : 60);
+            String msg = orig(m, 3);
+            if (msg.isEmpty()) msg = "Rappel";
+            timer(sec, msg);
+            s.speak("D'accord, je te rappelle dans " + m.group(1) + (hr ? " heures." : " minutes."));
+            return true;
+        }
+        m = mt("^rappelle moi a (\\d{1,2})\\s*(?:heures?|h|:)\\s*(\\d{1,2})?\\s*(?:de |d |que |pour )?(.*)$", t);
+        if (m != null) {
+            int hh = Integer.parseInt(m.group(1));
+            int mm = m.group(2) == null ? 0 : Integer.parseInt(m.group(2));
+            if (has(t, "du soir", "apres midi") && hh < 12) hh += 12;
+            String msg = orig(m, 3);
+            if (msg.isEmpty()) msg = "Rappel";
+            act(new Intent(AlarmClock.ACTION_SET_ALARM)
+                    .putExtra(AlarmClock.EXTRA_HOUR, hh)
+                    .putExtra(AlarmClock.EXTRA_MINUTES, mm)
+                    .putExtra(AlarmClock.EXTRA_MESSAGE, msg)
+                    .putExtra(AlarmClock.EXTRA_SKIP_UI, true));
+            s.speak("Rappel réglé à " + hh + " heures" + (mm > 0 ? " " + mm : "") + ".");
+            return true;
+        }
+        m = mt("^rappelle moi (?:de |d |que )?(.+)$", t);
+        if (m != null) {
+            Rone.push(c, "notes", "Rappel : " + orig(m, 1));
+            s.speak("Noté dans tes rappels.");
+            return true;
+        }
+        return false;
+    }
+
+    boolean compta(String t) {
+        Matcher m = mt("^(?:enregistre|note|ajoute|inscris)\\s+(?:une\\s+)?(vente|depense)\\s+(?:de\\s+)?(\\d[\\d\\s.]*\\d|\\d)\\s*(?:francs?|fcfa|cfa|f)?\\s*(.*)$", t);
+        if (m != null) {
+            long amt = Long.parseLong(m.group(2).replaceAll("[\\s.]", ""));
+            String type = m.group(1);
+            String lab = orig(m, 3).replaceAll("(?i)^(?:de |d'|d |pour |du |des )", "");
+            Rone.push(c, "compta", day() + "|" + type + "|" + amt + "|" + lab);
+            s.speak((type.equals("vente") ? "Vente" : "Dépense") + " de " + amt + " francs enregistrée.");
+            return true;
+        }
+        if (has(t, "bilan", "combien j ai vendu", "mes ventes", "mes depenses")) {
+            String per = has(t, "mois") ? new SimpleDateFormat("yyyy-MM", Locale.ROOT).format(new Date()) : day();
+            long v = 0, d = 0;
+            for (String l : Rone.list(c, "compta")) {
+                String[] a = l.split("\\|", 4);
+                if (a.length >= 3 && a[0].startsWith(per)) {
+                    long x = Long.parseLong(a[2]);
+                    if (a[1].equals("vente")) v += x;
+                    else d += x;
+                }
+            }
+            s.speak("Ventes : " + v + " francs. Dépenses : " + d + " francs. Solde : " + (v - d) + " francs.");
+            return true;
+        }
+        return false;
+    }
+
+    String key(String it) {
+        return it.trim().replaceAll("(\\w{3,})s\\b", "$1");
+    }
+
+    boolean stockMove(String k, int q, boolean add) {
+        int cur = Rone.p(c).getInt("stock:" + k, 0);
+        cur = add ? cur + q : Math.max(0, cur - q);
+        Rone.p(c).edit().putInt("stock:" + k, cur).apply();
+        s.speak("Stock de " + k + " : " + cur + ".");
+        return true;
+    }
+
+    boolean stock(String t) {
+        Matcher m = mt("^(?:ajoute|ajouter|rentre|entre)\\s+(\\d+)\\s+(.+?)\\s+(?:au|en)\\s+stock$", t);
+        if (m != null) return stockMove(key(m.group(2)), Integer.parseInt(m.group(1)), true);
+        m = mt("^(?:retire|enleve|sors|sortie de)\\s+(\\d+)\\s+(.+?)\\s+du\\s+stock$", t);
+        if (m != null) return stockMove(key(m.group(2)), Integer.parseInt(m.group(1)), false);
+        m = mt("^combien (?:de |d )?(.+?)\\s+(?:en stock|il me reste|me reste)", t);
+        if (m != null) {
+            String k = key(m.group(1));
+            s.speak("Il y a " + Rone.p(c).getInt("stock:" + k, 0) + " " + k + " en stock.");
+            return true;
+        }
+        if (has(t, "etat du stock", "mon stock", "le stock", "inventaire")) {
+            StringBuilder b = new StringBuilder();
+            for (Map.Entry<String, ?> e : Rone.p(c).getAll().entrySet()) {
+                if (e.getKey().startsWith("stock:") && e.getValue() instanceof Integer) {
+                    b.append(e.getKey().substring(6)).append(" : ").append(e.getValue()).append(". ");
+                }
+            }
+            s.speak(b.length() == 0 ? "Le stock est vide." : b.toString());
+            return true;
+        }
+        return false;
+    }
+
+    boolean memoire(String t) {
+        if (has(t, "que retiens tu", "ce que tu retiens", "que sais tu de moi", "ce que tu sais de moi")) {
+            ArrayList<String> l = Rone.list(c, "mem");
+            s.speak(l.isEmpty() ? "Je ne retiens rien pour l'instant." : "Je retiens : " + String.join(". ", l) + ".");
+            return true;
+        }
+        Matcher m = mt("^(?:souviens toi que|souviens toi de|retiens que|retiens|memorise)\\s+(.+)$", t);
+        if (m == null) return false;
+        Rone.push(c, "mem", orig(m, 1));
+        s.speak("C'est retenu.");
+        return true;
+    }
+
+    boolean notes(String t) {
+        if (has(t, "efface mes notes", "supprime mes notes", "vide mes notes")) {
+            Rone.clear(c, "notes");
+            s.speak("Notes effacées.");
+            return true;
+        }
+        if (mt("^(?:lis|lire|donne|montre)(?: moi)?\\s+(?:mes|les)\\s+notes", t) != null) {
+            ArrayList<String> l = Rone.list(c, "notes");
+            s.speak(l.isEmpty() ? "Tu n'as aucune note." : "Tes notes : " + String.join(". ", l) + ".");
+            return true;
+        }
+        Matcher m = mt("^(?:prends? en note|ajoute une note|notes?)\\s+(?:que\\s+)?(.+)$", t);
+        if (m == null) return false;
+        Rone.push(c, "notes", orig(m, 1));
+        s.speak("Noté.");
+        return true;
+    }
+
+    boolean infos(String t) {
+        if (has(t, "quelle heure")) {
+            s.speak("Il est " + new SimpleDateFormat("H 'heures' mm", Locale.FRANCE).format(new Date()) + ".");
+            return true;
+        }
+        if (has(t, "quel jour", "quelle date", "la date")) {
+            s.speak("Nous sommes le " + new SimpleDateFormat("EEEE d MMMM yyyy", Locale.FRANCE).format(new Date()) + ".");
+            return true;
+        }
+        if (has(t, "batterie", "niveau de charge")) {
+            BatteryManager bm = (BatteryManager) c.getSystemService(Context.BATTERY_SERVICE);
+            s.speak("La batterie est à " + bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) + " pour cent.");
+            return true;
+        }
+        return false;
+    }
+
+    // calculatrice
+    void skip() {
+        while (px < ex.length() && ex.charAt(px) == ' ') px++;
+    }
+
+    double expr() {
+        double v = term();
+        while (true) {
+            skip();
+            if (px < ex.length() && ex.charAt(px) == '+') {
+                px++;
+                v += term();
+            } else if (px < ex.length() && ex.charAt(px) == '-') {
+                px++;
+                v -= term();
+            } else return v;
+        }
+    }
+
+    double term() {
+        double v = factor();
+        while (true) {
+            skip();
+            if (px < ex.length() && ex.charAt(px) == '*') {
+                px++;
+                v *= factor();
+            } else if (px < ex.length() && ex.charAt(px) == '/') {
+                px++;
+                v /= factor();
+            } else return v;
+        }
+    }
+
+    double factor() {
+        skip();
+        int st = px;
+        if (px < ex.length() && ex.charAt(px) == '-') px++;
+        while (px < ex.length() && (Character.isDigit(ex.charAt(px)) || ex.charAt(px) == '.')) px++;
+        return Double.parseDouble(ex.substring(st, px));
+    }
+
+    boolean calcul(String t) {
+        Matcher m = mt("^(?:calcule|calculer|combien (?:font|fait|est|ca fait)|donne moi le resultat de)\\s+(.+)$", t);
+        if (m == null) return false;
+        String e = " " + strip(orig(m, 1)) + " ";
+        e = e.replace(" divise par ", " / ").replace(" multiplie par ", " * ").replace(" fois ", " * ")
+                .replace(" plus ", " + ").replace(" moins ", " - ").replace(" sur ", " / ")
+                .replace("×", "*").replace("÷", "/").replace(" virgule ", ".");
+        e = e.replaceAll("(?<=\\d)\\s*x\\s*(?=\\d)", " * ");
+        e = e.replaceAll("(\\d) (\\d{3})(?!\\d)", "$1$2").replace(",", ".").trim();
+        if (!e.matches("[0-9+\\-*/. ]+")) return false;
+        try {
+            ex = e;
+            px = 0;
+            double v = expr();
+            if (Double.isNaN(v) || Double.isInfinite(v)) {
+                s.speak("Ce calcul est impossible.");
+            } else {
+                String r = (v == Math.rint(v)) ? String.valueOf((long) v) : String.format(Locale.FRANCE, "%.2f", v);
+                s.speak("Ça fait " + r + ".");
+            }
+        } catch (Exception x) {
+            s.speak("Je n'ai pas compris le calcul.");
+        }
+        return true;
+    }
+
+    String wmo(int k) {
+        if (k == 0) return "ciel dégagé";
+        if (k <= 3) return "partiellement nuageux";
+        if (k == 45 || k == 48) return "brouillard";
+        if (k >= 51 && k <= 57) return "bruine";
+        if (k >= 61 && k <= 67) return "pluie";
+        if (k >= 71 && k <= 77) return "neige";
+        if (k >= 80 && k <= 82) return "averses";
+        if (k >= 95) return "orage";
+        return "temps variable";
+    }
+
+    boolean meteo(String t) {
+        if (!has(t, "meteo", "quel temps", "il va pleuvoir", "temperature dehors")) return false;
+        String city = "Abidjan";
+        Matcher m = mt("\\b(?:a|au|en|pour|sur|de)\\s+([a-z ]+)$", t);
+        if (m != null) {
+            String g = m.group(1).trim();
+            if (!g.matches("(?:aujourd hui|demain|maintenant|dehors|ce soir|ce matin|la|le)") && g.length() > 2) city = g;
+        }
+        final String ville = city;
+        new Thread(() -> {
+            try {
+                JSONObject g = new JSONObject(http("https://geocoding-api.open-meteo.com/v1/search?count=1&language=fr&format=json&name="
+                        + URLEncoder.encode(ville, "UTF-8")));
+                JSONArray rs = g.optJSONArray("results");
+                if (rs == null) {
+                    s.speak("Je ne trouve pas la ville " + ville + ".");
+                    return;
+                }
+                JSONObject r = rs.getJSONObject(0);
+                String u = "https://api.open-meteo.com/v1/forecast?current=temperature_2m,weather_code,wind_speed_10m&latitude="
+                        + r.getDouble("latitude") + "&longitude=" + r.getDouble("longitude");
+                JSONObject cur = new JSONObject(http(u)).getJSONObject("current");
+                s.speak("À " + r.optString("name", ville) + ", il fait " + Math.round(cur.getDouble("temperature_2m"))
+                        + " degrés, " + wmo(cur.getInt("weather_code")) + ", vent "
+                        + Math.round(cur.getDouble("wind_speed_10m")) + " kilomètres par heure.");
+            } catch (Exception e) {
+                s.speak("Je n'ai pas pu obtenir la météo. Vérifie la connexion.");
+            }
+        }).start();
+        return true;
+    }
+
+    boolean lampe(String t) throws Exception {
+        if (!has(t, "lampe", "torche", "lumiere du telephone", "flash")) return false;
+        boolean on = !has(t, "eteins", "eteint", "coupe", "arrete", "desactive");
+        CameraManager cm = (CameraManager) c.getSystemService(Context.CAMERA_SERVICE);
+        for (String id : cm.getCameraIdList()) {
+            Boolean f = cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+            if (f != null && f) {
+                cm.setTorchMode(id, on);
+                s.speak(on ? "Lampe allumée." : "Lampe éteinte.");
+                return true;
+            }
+        }
+        s.speak("Pas de flash sur cet appareil.");
+        return true;
+    }
+
+    boolean volume(String t) {
+        if (!has(t, "volume", "le son")) return false;
+        AudioManager am = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
+        int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+        Matcher m = mt("(\\d+)", t);
+        if (has(t, "maximum", "a fond")) {
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, max, AudioManager.FLAG_SHOW_UI);
+        } else if (has(t, "coupe", "muet", "silence")) {
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, AudioManager.FLAG_SHOW_UI);
+        } else if (m != null) {
+            int pc = Math.min(100, Integer.parseInt(m.group(1)));
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, max * pc / 100, AudioManager.FLAG_SHOW_UI);
+        } else if (has(t, "baisse", "diminue", "moins fort")) {
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
+        } else {
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
+        }
+        return true;
+    }
+
+    boolean media(String t) {
+        int code = -1;
+        if (t.matches("(?:mets en pause|met en pause|pause|arrete la musique|stoppe la musique|stop)")) code = KeyEvent.KEYCODE_MEDIA_PAUSE;
+        else if (t.matches("(?:reprends|reprends la musique|lecture|play)")) code = KeyEvent.KEYCODE_MEDIA_PLAY;
+        else if (t.matches("(?:suivant|chanson suivante|musique suivante|prochaine chanson|prochain titre|passe la chanson)")) code = KeyEvent.KEYCODE_MEDIA_NEXT;
+        else if (t.matches("(?:precedent|chanson precedente|musique precedente)")) code = KeyEvent.KEYCODE_MEDIA_PREVIOUS;
+        if (code < 0) return false;
+        AudioManager am = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
+        am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
+        am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
+        return true;
+    }
+
+    boolean navigation(String t) {
+        Matcher m = mt("^(?:emmene moi|itineraire(?: pour| vers)?|navigue(?: vers)?|guide moi|conduis moi)\\s+(?:a |au |vers |jusqu a |chez )?(.+)$", t);
+        if (m == null) return false;
+        String dest = orig(m, 1);
+        s.speak("Itinéraire vers " + dest + ".");
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=" + Uri.encode(dest)));
+            i.setPackage("com.google.android.apps.maps");
+            act(i);
+        } catch (ActivityNotFoundException e) {
+            act(new Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(dest))));
+        }
+        return true;
+    }
+
+    boolean traduction(String t) {
+        Matcher m = mt("^(?:traduis|traduire|traduction de|comment dit on)\\s+(.+?)\\s+en\\s+(anglais|espagnol|allemand|chinois|arabe|portugais|italien|francais|russe|turc|japonais)$", t);
+        if (m == null) return false;
+        String[] noms = {"anglais", "espagnol", "allemand", "chinois", "arabe", "portugais", "italien", "francais", "russe", "turc", "japonais"};
+        String[] codes = {"en", "es", "de", "zh-CN", "ar", "pt", "it", "fr", "ru", "tr", "ja"};
+        String code = "en";
+        for (int i = 0; i < noms.length; i++) if (noms[i].equals(m.group(2))) code = codes[i];
+        browse("https://translate.google.com/?sl=auto&tl=" + code + "&op=translate&text=" + Uri.encode(orig(m, 1)));
+        s.speak("J'ouvre la traduction en " + m.group(2) + ".");
+        return true;
+    }
+
+    boolean agenda(String t) {
+        Matcher m = mt("^(?:ajoute|cree|programme|planifie|fixe)\\s+(?:un\\s+)?(?:rendez vous|rdv|evenement|reunion)\\s*(.*)$", t);
+        if (m == null) return false;
+        String titre = orig(m, 1);
+        if (titre.isEmpty()) titre = "Rendez-vous";
+        act(new Intent(Intent.ACTION_INSERT).setData(CalendarContract.Events.CONTENT_URI)
+                .putExtra(CalendarContract.Events.TITLE, titre));
+        s.speak("J'ouvre l'agenda.");
+        return true;
+    }
+
+    boolean photo(String t) {
+        if (!has(t, "prends une photo", "prend une photo", "prendre une photo", "selfie")) return false;
+        act(new Intent(MediaStore.ACTION_IMAGE_CAPTURE));
+        return true;
+    }
+
+    void needAcc() {
+        s.speak("Active d'abord le contrôle de l'écran dans les réglages d'accessibilité de Roné.");
+    }
+
+    boolean ecran(String t) {
+        RoneAccess a = RoneAccess.instance;
+        int g = -1;
+        if (t.matches("(?:retour|reviens en arriere|va en arriere|reviens)")) g = AccessibilityService.GLOBAL_ACTION_BACK;
+        else if (t.matches("(?:accueil|va a l accueil|retourne a l accueil|reviens a l accueil|ecran d accueil)")) g = AccessibilityService.GLOBAL_ACTION_HOME;
+        else if (has(t, "applications recentes", "applis recentes")) g = AccessibilityService.GLOBAL_ACTION_RECENTS;
+        else if (t.matches("(?:ouvre |montre |affiche )?les notifications")) g = AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS;
+        else if (has(t, "capture d ecran", "screenshot")) g = AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT;
+        else if (has(t, "verrouille l ecran", "verrouille le telephone", "bloque l ecran")) g = AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN;
+        if (g >= 0) {
+            if (a == null) {
+                needAcc();
+                return true;
+            }
+            a.performGlobalAction(g);
+            return true;
+        }
+        if (t.matches("(?:descends|descend|defile vers le bas|fais defiler|scroll)")) {
+            if (a == null) needAcc();
+            else a.scroll(true);
+            return true;
+        }
+        if (t.matches("(?:monte|defile vers le haut|remonte)")) {
+            if (a == null) needAcc();
+            else a.scroll(false);
+            return true;
+        }
+        if (has(t, "lis l ecran", "lis moi l ecran", "que vois tu a l ecran", "lis ce qu il y a sur l ecran")) {
+            if (a == null) needAcc();
+            else s.speak(a.readScreen());
+            return true;
+        }
+        Matcher m = mt("^(?:clique sur|clique|appuie sur|touche|tape sur|selectionne)\\s+(?:le bouton\\s+)?(.+)$", t);
+        if (m != null) {
+            if (a == null) needAcc();
+            else if (!a.click(m.group(1))) s.speak("Je ne trouve pas " + orig(m, 1) + " à l'écran.");
+            return true;
+        }
+        m = mt("^(?:ecris|tape|saisis)\\s+(.+)$", t);
+        if (m != null) {
+            if (a == null) needAcc();
+            else if (!a.type(orig(m, 1))) s.speak("Aucun champ de texte n'est sélectionné.");
+            return true;
+        }
+        return false;
+    }
+
+    boolean musique(String t) {
+        Matcher m = mt("^(?:joue|jouer|mets de la musique|lance la chanson|ecouter|ecoute)\\s*(?:de |du |la chanson |le titre )?(.*)$", t);
+        if (m == null) return false;
+        String q = orig(m, 1);
+        s.speak("Je lance " + (q.isEmpty() ? "la musique" : q) + ".");
+        try {
+            Intent i = new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH);
+            i.putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*");
+            i.putExtra(SearchManager.QUERY, q);
+            act(i);
+        } catch (ActivityNotFoundException e) {
+            browse("https://www.youtube.com/results?search_query=" + Uri.encode(q));
+        }
+        return true;
+    }
+
+    Intent findApp(String name) {
+        PackageManager pm = c.getPackageManager();
+        Intent q = new Intent(Intent.ACTION_MAIN);
+        q.addCategory(Intent.CATEGORY_LAUNCHER);
+        Intent best = null;
+        for (ResolveInfo ri : pm.queryIntentActivities(q, 0)) {
+            String lab = norm(ri.loadLabel(pm).toString());
+            if (lab.equals(name)) return pm.getLaunchIntentForPackage(ri.activityInfo.packageName);
+            if (best == null && lab.length() >= 3 && (lab.contains(name) || name.contains(lab))) {
+                best = pm.getLaunchIntentForPackage(ri.activityInfo.packageName);
+            }
+        }
+        return best;
+    }
+
+    boolean ouvrir(String t) {
+        Matcher m = mt("^(?:ouvre|ouvrir|lance|demarre|va sur)\\s+(?:l application |l appli |application |appli |le |la |les )?(.+)$", t);
+        if (m == null) return false;
+        String name = m.group(1).trim();
+        String reglage = null;
+        if (has(name, "wifi", "wi fi")) reglage = Settings.ACTION_WIFI_SETTINGS;
+        else if (has(name, "bluetooth")) reglage = Settings.ACTION_BLUETOOTH_SETTINGS;
+        else if (has(name, "mode avion")) reglage = Settings.ACTION_AIRPLANE_MODE_SETTINGS;
+        else if (has(name, "luminosite")) reglage = Settings.ACTION_DISPLAY_SETTINGS;
+        else if (has(name, "parametres", "reglages")) reglage = Settings.ACTION_SETTINGS;
+        if (reglage != null) {
+            act(new Intent(reglage));
+            s.speak("J'ouvre les réglages.");
+            return true;
+        }
+        Intent i = findApp(name);
+        if (i == null) {
+            s.speak("Je ne trouve pas l'application " + orig(m, 1) + ".");
+            return true;
+        }
+        s.speak("J'ouvre " + orig(m, 1) + ".");
+        act(i);
+        return true;
+    }
+
+    boolean recherche(String t) {
+        Matcher m = mt("^(?:cherche|recherche|google)\\s+(?:sur internet |sur google |sur le web )?(.+)$", t);
+        if (m == null) return false;
+        s.speak("Je cherche " + orig(m, 1) + ".");
+        browse("https://www.google.com/search?q=" + Uri.encode(orig(m, 1)));
+        return true;
+    }
+}
